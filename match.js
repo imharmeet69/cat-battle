@@ -1,8 +1,8 @@
 import {
   BREEDS, BREED_IDS, WEAPONS, WEAPON_IDS, ITEMS, TREAT_IDS, PLAYER, MAX_PLAYERS,
   ZONE_START_RADIUS, ZONE_PHASES, BOT_NAMES, BOT_DIFFICULTY,
-} from '../shared/config.js';
-import * as W from '../shared/world.js';
+} from './config.js';
+import * as W from './world.js';
 import { q } from './db.js';
 import { botUpdate, initBot, recordPositions } from './bot.js';
 

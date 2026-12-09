@@ -1,6 +1,6 @@
 // Menus, login, friends, lobbies and the WebSocket connection.
 import * as THREE from '/vendor/three/three.module.js';
-import { BREEDS, BREED_IDS, MAX_PLAYERS } from '/shared/config.js';
+import { BREEDS, BREED_IDS, MAX_PLAYERS } from './config.js';
 import { makeCat, animateCat, makeGun } from './models.js';
 import { buildWorld, renderMinimap } from './scene.js';
 import { Game } from './game.js';

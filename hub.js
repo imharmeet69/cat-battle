@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { q } from './db.js';
 import { Match } from './match.js';
-import { MAX_PLAYERS, BOT_DIFFICULTY } from '../shared/config.js';
+import { MAX_PLAYERS, BOT_DIFFICULTY } from './config.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const QUICK_COUNTDOWN = 25; // seconds before a quick-play match starts with bots

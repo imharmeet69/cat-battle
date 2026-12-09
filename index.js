@@ -10,11 +10,11 @@ import {
   RateLimiter, LoginGuard,
 } from './auth.js';
 import { Hub } from './hub.js';
-import { BREEDS } from '../shared/config.js';
-import { initWorld } from '../shared/world.js';
+import { BREEDS } from './config.js';
+import { initWorld } from './world.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = __dirname; // every file lives in one folder
 const PORT = Number(process.env.PORT || 3000);
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const FORCE_SECURE = process.env.COOKIE_SECURE === '1';
@@ -43,8 +43,12 @@ app.use((req, res, next) => {
 });
 
 app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build'), { maxAge: '1d' }));
-app.use('/shared', express.static(path.join(ROOT, 'shared')));
-app.use(express.static(path.join(ROOT, 'public')));
+// All files share one folder, so only these browser files are ever sent.
+// Server code, package files and the database are never served.
+const CLIENT_FILES = ['index.html', 'style.css', 'app.js', 'audio.js', 'dom.js', 'game.js', 'models.js',
+  'scene.js', 'touch.js', 'config.js', 'world.js'];
+for (const f of CLIENT_FILES) app.get(`/${f}`, (req, res) => res.sendFile(path.join(ROOT, f)));
+app.get('/', (req, res) => res.sendFile(path.join(ROOT, 'index.html')));
 
 // ---------- Origin check (CSRF defence in depth; cookie is also SameSite=Strict) ----------
 function originOk(req) {

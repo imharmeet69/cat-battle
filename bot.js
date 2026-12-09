@@ -1,6 +1,6 @@
 // Simple but scrappy bot AI for filling empty seats.
-import { BREEDS, WEAPONS, ITEMS, PLAYER } from '../shared/config.js';
-import * as W from '../shared/world.js';
+import { BREEDS, WEAPONS, ITEMS, PLAYER } from './config.js';
+import * as W from './world.js';
 
 const WEAPON_RANK = { pistol: 1, shotgun: 2, rifle: 3, sniper: 3, balloon: 4 };
 const PREF_DIST = { pistol: 14, rifle: 18, shotgun: 7, sniper: 38, balloon: 20 };

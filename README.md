@@ -74,6 +74,12 @@ npm start
 
 ### Play with friends over the internet
 
+> **Note:** GitHub Pages (`*.github.io`) only hosts static files and can't run this game: it needs its
+> Node.js server for logins, friends, lobbies and matches.
+
+**Easiest: Render.** This repo includes `render.yaml`. Sign in at render.com with GitHub, click **New → Blueprint**,
+pick this repository and confirm. You'll get a link like `https://cat-royale.onrender.com`.
+
 Friends need to reach your server. Options:
 
 1. **Deploy it** (recommended) to any host that runs Node or Docker with a persistent disk, such as Render, Railway, Fly.io or a small VPS. Put it behind **HTTPS**, then set:
@@ -102,9 +108,12 @@ Then everyone signs up, shares their Player ID, and adds each other as friends. 
 
 ## Project layout
 
-```
-server/   index.js (HTTP + auth API), auth.js, db.js (SQLite), hub.js (presence, lobbies, invites),
-          match.js (game simulation), bot.js (bot AI)
-shared/   config.js (breeds, guns, items, zone), world.js (deterministic forest + collisions)
-public/   index.html, css/, js/ (app.js menus, game.js gameplay, touch.js mobile controls, models.js cats & guns, scene.js forest, audio.js)
-```
+Every file is in one folder (no subfolders), so the whole project can be uploaded to GitHub in one go.
+
+| Files | Role |
+|---|---|
+| `index.js`, `auth.js`, `db.js`, `hub.js`, `match.js`, `bot.js` | Server (runs on Node.js, never sent to browsers) |
+| `config.js`, `world.js` | Shared by server and browser (breeds, guns, forest map) |
+| `index.html`, `style.css`, `app.js`, `game.js`, `touch.js`, `models.js`, `scene.js`, `audio.js`, `dom.js` | Browser game |
+
+If you add a new browser file, add its name to the `CLIENT_FILES` list in `index.js`.
