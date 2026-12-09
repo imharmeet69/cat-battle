@@ -79,6 +79,20 @@ npm start
 # open http://localhost:3000
 ```
 
+### Host it 24/7 for free on Oracle Cloud
+
+1. Upload **all** the game files (including `setup-oracle.sh`) to your GitHub repo.
+2. Make an Oracle Cloud account (Always Free) and create a VM: **Ubuntu 22.04 or 24.04**. *Ampere A1* (1–2 OCPU, 6–12 GB RAM) is plenty. Save the SSH key it gives you.
+3. In Oracle: **Networking → Virtual cloud networks → your VCN → Security Lists → Default security list → Add Ingress Rules**: source `0.0.0.0/0`, protocol TCP, destination port `80,443`.
+4. Connect to the VM (the *Cloud Shell* button in Oracle's console works, or `ssh ubuntu@YOUR_IP`), then run:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/imharmeet69/ggg/main/setup-oracle.sh | sudo bash
+   ```
+5. It prints your link, e.g. `https://140-238-1-2.sslip.io`. Share it! 🎉
+
+To update the game later, upload the new files to GitHub and run the same command again; accounts are kept in `/var/lib/cat-royale`.
+Have your own domain? Point it at the VM's IP and run with `DOMAIN=play.yourdomain.com` before `bash`.
+
 ### Play with friends over the internet
 
 > **Note:** GitHub Pages (`*.github.io`) only hosts static files and can't run this game: it needs its
@@ -124,6 +138,7 @@ Every file is in one folder (no subfolders), so the whole project can be uploade
 | `index.js`, `auth.js`, `db.js`, `hub.js`, `match.js`, `bot.js` | Server (runs on Node.js, never sent to browsers) |
 | `config.js`, `world.js` | Shared by server and browser (breeds, guns, the 4 maps) |
 | `index.html`, `style.css`, `app.js`, `game.js`, `touch.js`, `models.js`, `scene.js`, `audio.js`, `dom.js`, `pow.js` | Browser game (`pow.js` = sign-up puzzle) |
+| `setup-oracle.sh` | One-command server install for Oracle Cloud / Ubuntu |
 | `three.module.js`, `three.core.js` | three.js 3D library (copied in so the page also loads without `node_modules`) |
 
 If you add a new browser file, add its name to the `CLIENT_FILES` list in `index.js`.
