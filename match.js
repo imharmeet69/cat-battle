@@ -1,6 +1,6 @@
 import {
   BREEDS, BREED_IDS, WEAPONS, WEAPON_IDS, ITEMS, TREAT_IDS, PLAYER, MAX_PLAYERS,
-  zonePlan, BOT_NAMES, BOT_DIFFICULTY,
+  zonePlan, BOT_NAMES, BOT_DIFFICULTY, LIVES, RESPAWN_DELAY, SPAWN_SHIELD, MATCH_TIME,
 } from './config.js';
 import { getWorld, mulberry32, MAPS, MAP_IDS, WATER_LEVEL } from './world.js';
 import { q } from './db.js';
@@ -53,7 +53,8 @@ export class Match {
       reserve: PLAYER.startReserve, maxReserve: Math.round(PLAYER.maxReserve * b.reserveMul),
       treats: { fish: 1, tuna: 0, catnip: 0 },
       using: null, reloading: null, lastFire: -10, boostUntil: 0,
-      kills: 0, place: 0, moveBudget: 3, moving: false, sprint: false,
+      kills: 0, deaths: 0, lives: LIVES, respawnAt: 0, shieldUntil: 0, outAt: 0,
+      place: 0, moveBudget: 3, moving: false, sprint: false,
       dirty: true, lastHurtBy: null,
     };
     if (isBot) initBot(p, this);
@@ -126,7 +127,7 @@ export class Match {
       if (!p.client) continue;
       p.client.send({
         t: 'init', you: p.id, players, difficulty: this.difficulty, map: this.mapId,
-        loot: [...this.loot.values()], grace: GRACE,
+        loot: [...this.loot.values()], grace: GRACE, lives: LIVES, matchTime: MATCH_TIME,
         spawn: [p.x, p.y, p.z, p.yaw],
       });
     }
@@ -158,7 +159,8 @@ export class Match {
       if (p.client === client) {
         p.connected = false;
         p.client = null;
-        if (p.alive && !this.ended) { // a bot takes over the cat
+        if (!this.ended) this.saveStats(p, false); // counts as a played match
+        if (p.lives > 0 && !this.ended) { // a bot takes over the cat
           p.isBot = true;
           p.name = `${p.name} 🤖`;
           initBot(p, this);
@@ -178,6 +180,48 @@ export class Match {
   }
   weapon(p) { return p.slots[p.slot]; }
   aliveCount() { let n = 0; for (const p of this.players.values()) if (p.alive) n++; return n; }
+  /** Cats that still have lives (alive now or waiting to respawn). */
+  inGameCount() { let n = 0; for (const p of this.players.values()) if (p.lives > 0) n++; return n; }
+
+  /** Ranking: most soaks, then fewest deaths, then most lives left, then who stayed in longest. */
+  ranking() {
+    return [...this.players.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.lives - a.lives
+      || (b.outAt || Infinity) - (a.outAt || Infinity) || a.id - b.id);
+  }
+
+  /** A spot inside the storm circle, as far as possible from other cats. */
+  respawnSpot() {
+    const z = this.zone;
+    const R = Math.max(4, Math.min(z.r * 0.85, this.W.PLAY_HALF - 8));
+    let best = null, bestD = -1;
+    for (let i = 0; i < 40; i++) {
+      const a = this.rnd() * Math.PI * 2, d = Math.sqrt(this.rnd()) * R;
+      const x = Math.max(-this.W.PLAY_HALF + 6, Math.min(this.W.PLAY_HALF - 6, z.cx + Math.cos(a) * d));
+      const zz = Math.max(-this.W.PLAY_HALF + 6, Math.min(this.W.PLAY_HALF - 6, z.cz + Math.sin(a) * d));
+      if (this.W.waterDistAt(x, zz) < 2) continue;
+      if (this.W.obstaclesNear(x, zz, 2).some((o) => Math.hypot(o.x - x, o.z - zz) < o.r + 1.5)) continue;
+      let near = Infinity;
+      for (const q of this.players.values()) if (q.alive) near = Math.min(near, Math.hypot(q.x - x, q.z - zz));
+      if (near > bestD) { bestD = near; best = [x, zz]; }
+      if (near > 45) break;
+    }
+    return best || [z.cx, z.cz];
+  }
+
+  respawn(p) {
+    const [x, z] = this.respawnSpot();
+    p.x = x; p.z = z; p.y = this.W.groundY(x, z);
+    p.yaw = Math.atan2(x - this.zone.cx, z - this.zone.cz); // face the middle of the circle
+    p.pitch = 0;
+    p.hp = p.maxHp; p.alive = true; p.dirty = true;
+    p.slots = [{ type: 'pistol', tank: WEAPONS.pistol.tank }, null]; p.slot = 0;
+    p.reserve = PLAYER.startReserve; p.treats = { fish: 1, tuna: 0, catnip: 0 };
+    p.using = null; p.reloading = null; p.boostUntil = 0; p.zoneAcc = 0;
+    p.moveBudget = 3; p.lastHurtBy = null;
+    p.shieldUntil = this.time + SPAWN_SHIELD;
+    if (p.isBot) initBot(p, this);
+    this.send(p, { t: 'respawn', x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw), lives: p.lives, shield: SPAWN_SHIELD });
+  }
 
   // ---------- client messages ----------
   handle(c, m) {
@@ -233,6 +277,7 @@ export class Match {
 
   fire(p, spreadExtra = 0) {
     const w = this.weapon(p);
+    p.shieldUntil = 0; // shooting ends the spawn shield
     const def = WEAPONS[w.type];
     p.lastFire = this.time;
     p.using = null;
@@ -347,6 +392,7 @@ export class Match {
   // ---------- damage ----------
   damage(victim, amount, attacker, weapon, head = false, at = null) {
     if (!victim.alive || this.ended) return;
+    if (victim.shieldUntil > this.time) return; // just respawned
     // Bots go easier on each other so human players still have cats to find.
     if (attacker && attacker.isBot && victim.isBot) amount *= 0.5;
     victim.hp -= amount;
@@ -364,10 +410,9 @@ export class Match {
   }
 
   eliminate(v, killer, weapon) {
-    v.place = this.aliveCount();
     v.alive = false; v.hp = 0; v.dirty = true;
     v.using = null; v.reloading = null;
-    this.order.push(v.id);
+    v.deaths++; v.lives--;
     if (killer && killer !== v) killer.kills++, killer.dirty = true;
     // drop loot
     const drop = (spec, i) => {
@@ -379,10 +424,11 @@ export class Match {
     for (const t of TREAT_IDS) for (let k = 0; k < v.treats[t]; k++) drop({ kind: 'item', type: t }, i++);
     if (v.reserve >= 10) drop({ kind: 'item', type: 'bottle', water: Math.min(60, Math.round(v.reserve)) }, i++);
     v.slots = [null, null];
-    this.broadcast({ t: 'kill', k: killer ? killer.id : 0, v: v.id, w: weapon, left: this.aliveCount() });
-    this.send(v, { t: 'dead', place: v.place, killer: killer ? killer.id : 0 });
-    if (v.userId) this.saveStats(v, false);
-    if (this.aliveCount() <= 1) this.finish();
+    const final = v.lives <= 0;
+    if (final) { v.outAt = this.time; this.order.push(v.id); } else v.respawnAt = this.time + RESPAWN_DELAY;
+    this.broadcast({ t: 'kill', k: killer ? killer.id : 0, v: v.id, w: weapon, left: this.inGameCount(), out: final });
+    this.send(v, { t: 'dead', killer: killer ? killer.id : 0, lives: v.lives, final, respawnIn: final ? 0 : RESPAWN_DELAY });
+    if (this.inGameCount() <= 1) this.finish();
   }
 
   saveStats(p, won) {
@@ -394,14 +440,15 @@ export class Match {
   finish() {
     if (this.ended) return;
     this.ended = true;
-    const winner = [...this.players.values()].find((p) => p.alive);
-    if (winner) { winner.place = 1; this.saveStats(winner, true); }
-    for (const p of this.players.values()) if (p.userId && !p.statsSaved) this.saveStats(p, false);
-    const standings = [...this.players.values()]
-      .map((p) => ({ id: p.id, name: p.name, breed: p.breed, place: p.place || 1, kills: p.kills, isBot: p.isBot }))
-      .sort((a, b) => a.place - b.place);
-    this.broadcast({ t: 'end', winner: winner ? winner.id : 0, standings });
-    setTimeout(() => { this.stop(); this.onEnd(); }, 9000);
+    const ranked = this.ranking();
+    ranked.forEach((p, i) => { p.place = i + 1; });
+    const king = ranked[0];
+    for (const p of this.players.values()) if (p.userId) this.saveStats(p, p === king);
+    const standings = ranked.map((p) => ({
+      id: p.id, name: p.name, breed: p.breed, place: p.place, kills: p.kills, deaths: p.deaths, lives: p.lives, isBot: p.isBot,
+    }));
+    this.broadcast({ t: 'end', winner: king ? king.id : 0, standings });
+    setTimeout(() => { this.stop(); this.onEnd(); }, 12000);
   }
 
   // ---------- zone ----------
@@ -500,8 +547,12 @@ export class Match {
     if (!this.ended) this.updateZone();
     const z = this.zone;
 
+    if (!this.ended && this.time >= MATCH_TIME) this.finish();
     for (const p of this.players.values()) {
-      if (!p.alive) continue;
+      if (!p.alive) {
+        if (!this.ended && p.lives > 0 && p.respawnAt && this.time >= p.respawnAt) { p.respawnAt = 0; this.respawn(p); }
+        continue;
+      }
       p.moveBudget = Math.min(this.maxSpeed(p) * 1.3, p.moveBudget + this.maxSpeed(p) * 1.15 * dt);
       if (p.isBot && !this.ended) botUpdate(p, this, dt);
       if (p.reloading) { p.reloading.t += dt; if (p.reloading.t >= p.reloading.total) this.finishReload(p); }
@@ -536,13 +587,13 @@ export class Match {
     const pl = [];
     for (const p of this.players.values()) {
       const w = p.slots[p.slot];
-      const flags = (p.alive ? 1 : 0) | (p.moving ? 2 : 0) | (p.using ? 4 : 0) | (this.W.inWater(p.x, p.z) ? 8 : 0) | (p.reloading ? 16 : 0);
-      pl.push([p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), Math.ceil(p.hp), p.maxHp, flags, w ? WEAPON_IDS.indexOf(w.type) : -1]);
+      const flags = (p.alive ? 1 : 0) | (p.moving ? 2 : 0) | (p.using ? 4 : 0) | (this.W.inWater(p.x, p.z) ? 8 : 0) | (p.reloading ? 16 : 0) | (p.shieldUntil > this.time ? 32 : 0);
+      pl.push([p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), Math.ceil(p.hp), p.maxHp, flags, w ? WEAPON_IDS.indexOf(w.type) : -1, p.kills, p.lives]);
     }
     this.broadcast({
       t: 's', tm: r2(this.time), pl,
       z: [r2(z.cx), r2(z.cz), r2(z.r), r2(z.tcx), r2(z.tcz), r2(z.tr), Math.ceil(this.zoneTimeLeft()), z.stage, z.phase],
-      left: this.aliveCount(),
+      left: this.inGameCount(), tl: Math.max(0, Math.ceil(MATCH_TIME - this.time)),
     });
   }
 
@@ -550,7 +601,7 @@ export class Match {
     p.dirty = false;
     this.send(p, {
       t: 'me', hp: Math.ceil(p.hp), maxHp: p.maxHp, alive: p.alive, slots: p.slots, slot: p.slot,
-      reserve: Math.floor(p.reserve), maxReserve: p.maxReserve, treats: p.treats, kills: p.kills,
+      reserve: Math.floor(p.reserve), maxReserve: p.maxReserve, treats: p.treats, kills: p.kills, lives: p.lives, deaths: p.deaths,
       using: p.using ? { item: p.using.item, p: r2(p.using.t / p.using.total), total: p.using.total } : null,
       reloading: p.reloading ? { p: r2(p.reloading.t / p.reloading.total), total: p.reloading.total } : null,
       boost: Math.max(0, r2(p.boostUntil - this.time)),

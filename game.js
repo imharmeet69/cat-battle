@@ -37,6 +37,8 @@ export class Game {
     this.snaps = [];
     this.lastSnapRecv = 0; this.lastSnapTm = 0;
     this.zone = null; this.left = init.players.length;
+    this.maxLives = init.lives || 5; this.lives = this.maxLives;
+    this.timeLeft = init.matchTime || 0; this.kingId = 0; this.respawnAt = 0;
     this.remotes = new Map();
     this.loot = new Map();
     this.projectiles = [];
@@ -71,7 +73,7 @@ export class Game {
     this.setupHud();
     this.bindInput();
     if (this.touchMode) this.touch = new TouchControls(this, $('#game'));
-    this.centerMsg(`${this.W.def.emoji} ${this.W.name} — water guns unlock in ${Math.ceil(this.graceEnd)}s`, 3500);
+    this.centerMsg(`${this.W.def.emoji} ${this.W.name} — ${this.maxLives} lives each. Most soaks = 👑 Cat King!`, 4000);
     this.lastFrame = performance.now();
     this.raf = requestAnimationFrame(() => this.frame());
   }
@@ -105,9 +107,10 @@ export class Game {
     g.font = 'bold 24px system-ui, sans-serif';
     g.textAlign = 'center';
     g.lineWidth = 5; g.strokeStyle = 'rgba(20,15,40,0.85)';
-    g.strokeText(u.name, 128, 26);
-    g.fillStyle = u.isBot ? '#ffe9a8' : '#ffffff';
-    g.fillText(u.name, 128, 26);
+    const label = u.king ? `👑 ${u.name}` : u.name;
+    g.strokeText(label, 128, 26);
+    g.fillStyle = u.king ? '#ffd23f' : u.isBot ? '#ffe9a8' : '#ffffff';
+    g.fillText(label, 128, 26);
     g.fillStyle = 'rgba(20,15,40,0.8)'; g.fillRect(48, 38, 160, 14);
     const f = Math.max(0, hp / maxHp);
     g.fillStyle = f > 0.5 ? '#ffcf3a' : f > 0.25 ? '#ff9a3a' : '#ff4d6d';
@@ -140,7 +143,9 @@ export class Game {
       hit: $('#hitmarker'), dmgdir: $('#dmgdir'), edgeL: $('#hurtedge-l'), edgeR: $('#hurtedge-r'), edgeB: $('#hurtedge-b'), floaters: $('#floaters'), scope: $('#scope'), cross: $('#crosshair'),
       watertint: $('#watertint'), stormtint: $('#stormtint'), minimap: $('#minimap'), bigmap: $('#bigmap'),
       pause: $('#pause'), death: $('#deathscreen'), end: $('#endscreen'), click: $('#clicktoplay'),
+      lives: $('#lives'), king: $('#king'), mtime: $('#matchtime'), respawn: $('#respawnbar'),
     };
+    show(this.hud.respawn, false);
     clear(this.hud.killfeed); clear(this.hud.floaters);
     for (const k of ['death', 'end', 'pause', 'bigmap']) show(this.hud[k], false);
     show(this.hud.click, true);
@@ -224,7 +229,7 @@ export class Game {
       el('h1', { text: 'Paused' }),
       el('p', { class: 'muted', text: 'The match keeps going while you are paused!' }),
       this.touch ? el('label', { class: 'field' }, 'Touch look sensitivity', tsens) : el('label', { class: 'field' }, 'Mouse sensitivity', sens),
-      el('div', { class: 'row' },
+      el('div', { class: 'actions' },
         el('button', { class: 'btn', text: 'Resume', onclick: () => this.lock() }),
         el('button', { class: 'btn ghost', text: 'Leave match', onclick: () => this.leave() }))));
     show(p, true);
@@ -297,6 +302,7 @@ export class Game {
       case 'hurt': this.onHurt(m); break;
       case 'kill': this.onKill(m); break;
       case 'dead': this.onDead(m); break;
+      case 'respawn': this.onRespawn(m); break;
       case 'end': this.onEnd(m); break;
       case 'loot': for (const id of m.del) this.removeLoot(id); for (const l of m.add) this.addLoot(l); break;
       case 'corr': this.pos.x = m.x; this.pos.y = m.y; this.pos.z = m.z; this.vy = 0; break;
@@ -317,13 +323,16 @@ export class Game {
     const z = m.z;
     this.zone = { cx: z[0], cz: z[1], r: z[2], tcx: z[3], tcz: z[4], tr: z[5], left: z[6], stage: z[7], phase: z[8] };
     this.left = m.left;
+    if (typeof m.tl === 'number') this.timeLeft = m.tl;
     for (const a of m.pl) {
       const r = this.remotes.get(a[0]);
       if (!r) continue;
       if (r.hp !== a[6] || r.maxHp !== a[7]) { r.hp = a[6]; r.maxHp = a[7]; this.drawTag(r.tag, r.hp, r.maxHp); }
       const alive = !!(a[8] & 1);
       if (r.alive && !alive) r.deadT = 0.001;
+      if (!r.alive && alive) { r.respawnHide = 0.35; r.deadT = 0; } // came back: don't slide from the old spot
       r.alive = alive; r.flags = a[8];
+      r.kills = a[10] || 0; r.lives = a[11] ?? 0;
       const wt = a[9] >= 0 ? WEAPON_IDS[a[9]] : null;
       if (wt !== r.gunType) {
         if (r.gun) r.cat.userData.gunSocket.remove(r.gun);
@@ -332,12 +341,36 @@ export class Game {
         r.gunType = wt;
       }
     }
+    this.updateKing();
+  }
+
+  // The Cat King is whoever has the most soaks right now.
+  updateKing() {
+    let bestId = 0, best = 0;
+    const consider = (id, kills) => { if (kills > best || (kills === best && kills > 0 && id === this.kingId)) { best = kills; bestId = id; } };
+    consider(this.myId, this.me.kills || 0);
+    for (const r of this.remotes.values()) consider(r.info.id, r.kills || 0);
+    if (best === 0) bestId = 0;
+    if (bestId !== this.kingId) {
+      const old = this.kingId;
+      this.kingId = bestId;
+      for (const r of this.remotes.values()) {
+        const k = r.info.id === bestId;
+        if (r.tag.userData.king !== k) { r.tag.userData.king = k; this.drawTag(r.tag, r.hp, r.maxHp); }
+      }
+      if (bestId && old !== bestId && !this.ended) {
+        if (bestId === this.myId) { this.centerMsg('👑 YOU are the Cat King! 👑', 2200); sfx.meow(1.3); }
+        else this.centerMsg(`👑 ${this.nameOf(bestId)} is the new Cat King!`, 2000);
+      }
+    }
+    this.kingKills = best;
   }
 
   onMe(m) {
     const prevType = this.me.slots[this.me.slot]?.type;
     const wasUsing = this.me.using, wasReloading = this.me.reloading;
     Object.assign(this.me, m);
+    if (typeof m.lives === 'number') this.lives = m.lives;
     if (this.me.slots[this.me.slot]?.type !== prevType) this.buildViewmodel();
     if (m.reloading && !wasReloading) sfx.reload();
     if (m.using && !wasUsing) sfx.eat();
@@ -407,7 +440,8 @@ export class Game {
     const how = m.w === 'zone' ? 'the Bath Storm 🛁' : WEAPONS[m.w]?.name ?? 'water';
     const row = el('div', { class: `feed ${m.k === this.myId ? 'mine' : ''} ${m.v === this.myId ? 'me-dead' : ''}` },
       killer ? el('b', { text: killer }) : null, killer ? ' 💦 soaked ' : '', el('b', { text: victim }),
-      el('span', { class: 'how', text: killer ? ` · ${how}` : ` got caught in ${how}` }));
+      el('span', { class: 'how', text: killer ? ` · ${how}` : ` got caught in ${how}` }),
+      m.out ? el('span', { class: 'out', text: ' ❌ OUT' }) : null);
     this.hud.killfeed.prepend(row);
     while (this.hud.killfeed.children.length > 6) this.hud.killfeed.lastChild.remove();
     setTimeout(() => row.remove(), 8000);
@@ -423,24 +457,66 @@ export class Game {
     this.dead = true;
     this.me.alive = false;
     this.mouseDown = false;
+    this.aiming = false;
+    this.lives = m.lives;
     if (this.vmGun) this.vm.visible = false;
     sfx.meow(0.7);
+    const by = m.killer ? `Soaked by ${this.nameOf(m.killer)}` : 'The Bath Storm got you.';
+    // Watch the cat that got you while you wait.
+    this.spectate = m.killer && m.killer !== this.myId ? m.killer : null;
+    if (!this.spectate || !this.remotes.get(this.spectate)?.alive) this.cycleSpectate();
+    if (!m.final) {
+      // Not out yet: a small banner with a countdown, no menu in the way.
+      this.respawnAt = performance.now() + m.respawnIn * 1000;
+      this.respawnBy = by;
+      show(this.hud.respawn, true);
+      this.updateRespawnBar();
+      return;
+    }
+    show(this.hud.respawn, false);
     show(this.hud.click, false); show(this.hud.pause, false);
+    document.exitPointerLock?.();
+    this.showOutPanel(by);
+  }
+
+  showOutPanel(by) {
     const d = this.hud.death;
     clear(d);
     d.append(
       el('div', { class: 'panel' },
-        el('h1', { text: 'You got SOAKED! 💦' }),
-        el('p', { class: 'big', text: `#${m.place} of ${this.playersInfo.size}` }),
-        el('p', { text: m.killer ? `Soaked by ${this.nameOf(m.killer)}` : 'The Bath Storm got you.' }),
-        el('p', { class: 'muted', text: this.touchMode ? 'Tap 👁 to switch who you watch.' : 'Click or press Space to switch who you watch.' }),
-        el('div', { class: 'row' },
-          el('button', { class: 'btn', text: 'Spectate', onclick: () => { show(d, false); this.lock(); } }),
-          el('button', { class: 'btn ghost', text: 'Leave match', onclick: () => this.leave() }))));
+        el('h1', { text: 'Out of lives! 💦' }),
+        el('p', { text: by }),
+        el('p', { class: 'big', text: `💦 ${this.me.kills || 0} soaks` }),
+        el('p', { class: 'muted', text: 'You can still win 👑 Cat King if nobody beats your soaks!' }),
+        el('div', { class: 'actions' },
+          el('button', { class: 'btn', text: '👀 Watch', onclick: () => { show(d, false); this.lock(); } }),
+          el('button', { class: 'btn ghost', text: '🏠 Back to lobby', onclick: () => this.leave() }))));
     show(d, true);
-    document.exitPointerLock?.();
-    this.spectate = m.killer && m.killer !== this.myId ? m.killer : null;
-    if (!this.spectate || !this.remotes.get(this.spectate)?.alive) this.cycleSpectate();
+  }
+
+  updateRespawnBar() {
+    const left = Math.max(0, Math.ceil((this.respawnAt - performance.now()) / 1000));
+    const txt = `${this.respawnBy} · Back in ${left}s · ${this.livesText()}`;
+    if (this.hud.respawn.textContent !== txt) this.hud.respawn.textContent = txt;
+  }
+
+  livesText() {
+    return `${'❤️'.repeat(Math.max(0, this.lives))}${'🤍'.repeat(Math.max(0, this.maxLives - this.lives))}`;
+  }
+
+  onRespawn(m) {
+    this.dead = false;
+    this.spectate = null;
+    this.lives = m.lives;
+    this.me.alive = true;
+    this.pos.x = m.x; this.pos.y = m.y; this.pos.z = m.z; this.vy = 0;
+    this.yaw = m.yaw; this.pitch = 0;
+    this.vm.visible = true;
+    show(this.hud.respawn, false);
+    show(this.hud.death, false);
+    this.shieldUntil = performance.now() + (m.shield || 0) * 1000;
+    this.centerMsg(`Back in the fight! ${this.livesText()}  🛡️ ${m.shield}s shield`, 2200);
+    sfx.meow(1.1);
   }
 
   cycleSpectate() {
@@ -453,20 +529,26 @@ export class Game {
   onEnd(m) {
     this.ended = true;
     document.exitPointerLock?.();
-    show(this.hud.death, false); show(this.hud.pause, false); show(this.hud.click, false);
+    show(this.hud.death, false); show(this.hud.pause, false); show(this.hud.click, false); show(this.hud.respawn, false);
     const won = m.winner === this.myId;
     if (won) sfx.win();
+    const king = m.standings[0];
     const e = this.hud.end;
     clear(e);
     const rows = m.standings.map((s) => el('tr', { class: s.id === this.myId ? 'me' : '' },
-      el('td', { text: `#${s.place}` }), el('td', { text: s.id === this.myId ? `${s.name} (you)` : s.name }),
-      el('td', { text: BREEDS[s.breed]?.name ?? '' }), el('td', { text: String(s.kills) })));
-    e.append(el('div', { class: 'panel wide' },
-      el('h1', { class: won ? 'gold' : '', text: won ? '🏆 TOP CAT! 🏆' : `${this.nameOf(m.winner)} is the Top Cat!` }),
-      el('p', { class: 'muted', text: won ? 'You are the last dry cat in the forest!' : 'Better luck next time, kitty.' }),
-      el('table', { class: 'standings' }, el('tr', {}, el('th', { text: 'Place' }), el('th', { text: 'Cat' }), el('th', { text: 'Breed' }), el('th', { text: 'Soaks' })), rows),
-      el('p', { class: 'muted', text: 'Returning to the lobby in a few seconds…' }),
-      el('button', { class: 'btn', text: 'Back now', onclick: () => this.leave() })));
+      el('td', { text: s.place === 1 ? '👑' : `#${s.place}` }), el('td', { text: s.id === this.myId ? `${s.name} (you)` : s.name }),
+      el('td', { text: BREEDS[s.breed]?.name ?? '' }), el('td', { text: String(s.kills) }), el('td', { text: String(s.deaths) })));
+    e.append(el('div', { class: 'panel wide king-panel' },
+      el('div', { class: 'king-crown', text: '👑' }),
+      el('div', { class: 'king-label', text: 'CAT KING' }),
+      el('h1', { class: 'gold', text: won ? 'YOU!' : (king ? king.name : '—') }),
+      el('p', { class: 'big', text: king ? `💦 ${king.kills} soaks` : '' }),
+      el('p', { class: 'muted', text: won ? 'The most soaks in the whole match. Long live the king! 🐾' : 'Most soaks wins the crown. Better luck next time, kitty.' }),
+      el('table', { class: 'standings' },
+        el('tr', {}, el('th', { text: 'Rank' }), el('th', { text: 'Cat' }), el('th', { text: 'Breed' }), el('th', { text: 'Soaks' }), el('th', { text: 'Soaked' })), rows),
+      el('div', { class: 'actions' },
+        el('span', { class: 'muted small', text: 'Back to the lobby in a few seconds…' }),
+        el('button', { class: 'btn', text: '🏠 Back to lobby now', onclick: () => this.leave() }))));
     show(e, true);
   }
 
@@ -701,6 +783,7 @@ export class Game {
       r.x = st.x; r.y = st.y; r.z = st.z; r.yaw = st.yaw; r.pitch = st.pitch;
       r.cat.position.set(st.x, st.y, st.z);
       r.cat.rotation.y = st.yaw;
+      if (r.alive && r.respawnHide > 0) { r.respawnHide -= dt; r.cat.visible = false; r.tag.visible = false; continue; }
       if (r.alive) {
         r.cat.visible = true;
         r.cat.userData.rig.rotation.z = 0;
@@ -824,6 +907,11 @@ export class Game {
     h.hptext.textContent = `${Math.max(0, Math.ceil(this.me.hp))} / ${this.me.maxHp}`;
     h.alive.textContent = `🐱 ${this.left} ${this.left === 1 ? 'cat' : 'cats'} left`;
     h.kills.textContent = `💦 ${this.me.kills || 0} soaks`;
+    h.lives.textContent = this.livesText();
+    h.mtime.textContent = `⏱️ ${fmtTime(this.timeLeft)} left`;
+    h.mtime.classList.toggle('warn', this.timeLeft <= 30);
+    h.king.textContent = this.kingId ? `👑 King: ${this.kingId === this.myId ? 'YOU' : this.nameOf(this.kingId)} (${this.kingKills})` : '👑 King: nobody yet';
+    if (this.dead && this.respawnAt && !this.ended && this.lives > 0) this.updateRespawnBar();
     if (this.zone) {
       const z = this.zone;
       const outside = Math.hypot(this.pos.x - z.cx, this.pos.z - z.cz) > z.r;

@@ -15,6 +15,12 @@ export const PLAYER = {
   slots: 2,
 };
 
+// Respawn mode: every cat has a few lives. Most soaks at the end = Cat King.
+export const LIVES = 5;
+export const RESPAWN_DELAY = 5;   // seconds before you come back
+export const SPAWN_SHIELD = 3;    // seconds of no damage after respawning (ends early if you shoot)
+export const MATCH_TIME = 420;    // the match ends after 7 minutes (or when one cat has lives left)
+
 // Five playable cat breeds.
 export const BREEDS = {
   tabby: {
