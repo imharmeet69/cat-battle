@@ -93,15 +93,20 @@ export const ITEMS = {
 };
 export const TREAT_IDS = ['fish', 'tuna', 'catnip'];
 
-// The shrinking safe zone. Outside it is the "Bath Storm".
-export const ZONE_START_RADIUS = 290;
-export const ZONE_PHASES = [
-  { wait: 45, shrink: 30, r: 150, dps: 1 },
-  { wait: 35, shrink: 25, r: 85, dps: 2 },
-  { wait: 30, shrink: 22, r: 45, dps: 4 },
-  { wait: 25, shrink: 20, r: 20, dps: 7 },
-  { wait: 20, shrink: 20, r: 0, dps: 12 },
-];
+// The shrinking safe zone ("Bath Storm"), sized to the map.
+// Slow on purpose: about 7.5 minutes from the first wait to the final circle.
+export function zonePlan(half) {
+  return {
+    start: half * 1.45,
+    phases: [
+      { wait: 75, shrink: 50, r: half * 0.62, dps: 1 },
+      { wait: 60, shrink: 45, r: half * 0.38, dps: 2 },
+      { wait: 50, shrink: 40, r: half * 0.2, dps: 3 },
+      { wait: 40, shrink: 30, r: half * 0.08, dps: 5 },
+      { wait: 30, shrink: 30, r: 0, dps: 8 },
+    ],
+  };
+}
 
 export const BOT_NAMES = [
   'Mittens', 'Whiskers', 'Biscuit', 'Pumpkin', 'Noodle', 'Mochi', 'Pickles', 'Socks',

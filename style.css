@@ -143,10 +143,25 @@ meter { width: 100%; height: 14px; }
 #hitmarker.show { opacity: 1; }
 #hitmarker.head::before, #hitmarker.head::after { background: var(--yellow); }
 #hitmarker.kill::before, #hitmarker.kill::after { background: #ff4d6d; }
-#dmgdir { position: absolute; left: 50%; top: 50%; width: 260px; height: 260px; transform: translate(-50%, -50%); opacity: 0; }
-#dmgdir::before { content: ""; position: absolute; left: 50%; top: 0; width: 70px; height: 18px; transform: translateX(-50%); background: rgba(80, 180, 255, .9); border-radius: 50% 50% 0 0; box-shadow: 0 0 0 3px var(--ink); }
-#dmgdir.show { animation: fadeDir 1.2s forwards; }
-@keyframes fadeDir { 0% { opacity: 1 } 100% { opacity: 0 } }
+/* Hit direction: arrows around the crosshair point at whoever is soaking you */
+#dmgdir { position: absolute; left: 50%; top: 50%; width: min(300px, 62vmin); height: min(300px, 62vmin); transform: translate(-50%, -50%); pointer-events: none; }
+.dmgarrow { position: absolute; inset: 0; pointer-events: none; }
+.dmgarrow::before, .dmgarrow::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%);
+  clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%); }
+.dmgarrow::before { top: -6px; width: 66px; height: 56px; background: var(--ink); }
+.dmgarrow::after { top: 0; width: 50px; height: 42px; background: linear-gradient(#ff8a5c, #ff3048); }
+/* Screen-edge glow + chevron on the side the hit came from */
+.hurtedge { position: absolute; pointer-events: none; opacity: 0; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 54px; font-weight: 900; text-shadow: 0 0 6px #ff2040, 0 0 2px #1b1530, 0 3px 0 #1b1530; }
+#hurtedge-l { left: 0; top: 0; bottom: 0; width: 18vw; justify-content: flex-start; padding-left: 2vw;
+  background: linear-gradient(90deg, rgba(255, 40, 60, .6), rgba(255, 40, 60, 0)); }
+#hurtedge-r { right: 0; top: 0; bottom: 0; width: 18vw; justify-content: flex-end; padding-right: 2vw;
+  background: linear-gradient(270deg, rgba(255, 40, 60, .6), rgba(255, 40, 60, 0)); }
+#hurtedge-b { left: 0; right: 0; bottom: 0; height: 16vh; align-items: flex-end; padding-bottom: 1vh;
+  background: linear-gradient(0deg, rgba(255, 40, 60, .55), rgba(255, 40, 60, 0)); }
+#hurtedge-l::after { content: "◀"; }
+#hurtedge-r::after { content: "▶"; }
+#hurtedge-b::after { content: "▼ behind"; font-size: 30px; }
 #topleft { position: absolute; left: 18px; top: 14px; font-size: 1.1em; display: flex; flex-direction: column; gap: 4px; }
 #zoneinfo.warn { color: #ffb3ff; animation: pulse .8s infinite alternate; }
 @keyframes pulse { from { opacity: 1 } to { opacity: .55 } }
@@ -277,3 +292,23 @@ body.touch-mode .panel h1 { font-size: 1.5em; }
 }
 .no-server { text-align: left; background: #fff3b8; border: 3px solid var(--ink); border-radius: 12px; padding: 10px 14px; margin: 12px 0; }
 .no-server p { margin: 6px 0 0; font-size: .9em; }
+
+/* ---------- Account verification badge ---------- */
+.verify { font-size: 12px; margin-top: 2px; }
+.verify.ok { color: #2e9e5b; }
+.verify.warn { color: #d9822b; font-weight: 600; }
+
+/* ---------- Lobby map picker ---------- */
+.maps { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+.mapcard { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; font: inherit; color: var(--ink);
+  border: 3px solid var(--ink); border-radius: 12px; padding: 8px 10px; cursor: pointer; background: #fff; transition: transform .1s; }
+.mapcard:hover:not(:disabled) { transform: translateY(-2px); }
+.mapcard:disabled { opacity: .45; cursor: default; }
+.mapcard.sel { box-shadow: 0 0 0 3px var(--yellow, #ffde59), 0 4px 0 var(--ink); opacity: 1; }
+.mapcard .mapemoji { font-size: 26px; line-height: 1; }
+.mapcard .small { font-size: 11px; line-height: 1.25; }
+.map-forest { background: linear-gradient(160deg, #d9f5c4, #fff 70%); }
+.map-snow { background: linear-gradient(160deg, #e6f0ff, #fff 70%); }
+.map-autumn { background: linear-gradient(160deg, #ffe0b8, #fff 70%); }
+.map-meadow { background: linear-gradient(160deg, #fff6b8, #fff 70%); }
+.map-random { background: linear-gradient(160deg, #eadcff, #fff 70%); }

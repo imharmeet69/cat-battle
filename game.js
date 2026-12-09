@@ -1,7 +1,6 @@
 // In-match client: movement, shooting, rendering other cats, HUD.
 import * as THREE from './three.module.js';
 import { BREEDS, WEAPONS, WEAPON_IDS, ITEMS, PLAYER, RARITY_COLORS, TREAT_IDS } from './config.js';
-import * as W from './world.js';
 import { makeCat, animateCat, makeGun, makeLootMesh, toon } from './models.js';
 import { sfx } from './audio.js';
 import { $, el, clear, show } from './dom.js';
@@ -16,6 +15,8 @@ const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) 
 export class Game {
   constructor(ctx, init, send, onExit) {
     this.ctx = ctx; this.send = send; this.onExit = onExit;
+    this.W = ctx.world; // the map this match is played on
+    this.hurtMarks = [];
     const { renderer, scene, camera } = ctx;
     this.renderer = renderer; this.scene = scene; this.camera = camera;
     this.dyn = new THREE.Group();
@@ -70,7 +71,7 @@ export class Game {
     this.setupHud();
     this.bindInput();
     if (this.touchMode) this.touch = new TouchControls(this, $('#game'));
-    this.centerMsg(`Get ready! Water guns unlock in ${Math.ceil(this.graceEnd)}s`, 3000);
+    this.centerMsg(`${this.W.def.emoji} ${this.W.name} — water guns unlock in ${Math.ceil(this.graceEnd)}s`, 3500);
     this.lastFrame = performance.now();
     this.raf = requestAnimationFrame(() => this.frame());
   }
@@ -136,7 +137,7 @@ export class Game {
       root: $('#hud'), alive: $('#alive'), kills: $('#mykills'), zone: $('#zoneinfo'), poi: $('#poi'),
       hpfill: $('#hpfill'), hptext: $('#hptext'), reserve: $('#reserve'), slots: $('#slots'), treats: $('#treats'),
       prompt: $('#prompt'), progress: $('#progress'), center: $('#center-msg'), killfeed: $('#killfeed'),
-      hit: $('#hitmarker'), dmgdir: $('#dmgdir'), floaters: $('#floaters'), scope: $('#scope'), cross: $('#crosshair'),
+      hit: $('#hitmarker'), dmgdir: $('#dmgdir'), edgeL: $('#hurtedge-l'), edgeR: $('#hurtedge-r'), edgeB: $('#hurtedge-b'), floaters: $('#floaters'), scope: $('#scope'), cross: $('#crosshair'),
       watertint: $('#watertint'), stormtint: $('#stormtint'), minimap: $('#minimap'), bigmap: $('#bigmap'),
       pause: $('#pause'), death: $('#deathscreen'), end: $('#endscreen'), click: $('#clicktoplay'),
     };
@@ -364,10 +365,34 @@ export class Game {
     if (m.zone) { this.stormFlash = 0.6; return; }
     this.hurtFlash = 0.7;
     sfx.hurt();
-    const ang = Math.atan2(-(m.x - this.pos.x), -(m.z - this.pos.z)) - this.yaw;
-    const d = this.hud.dmgdir;
-    d.style.transform = `translate(-50%, -50%) rotate(${-ang}rad)`;
-    d.classList.remove('show'); void d.offsetWidth; d.classList.add('show');
+    if (typeof m.x !== 'number' || typeof m.z !== 'number') return;
+    // An arrow around the crosshair keeps pointing at the shooter for a moment,
+    // and the left / right / bottom edge of the screen glows on that side.
+    const el = document.createElement('div');
+    el.className = 'dmgarrow';
+    this.hud.dmgdir.appendChild(el);
+    this.hurtMarks.push({ x: m.x, z: m.z, t: 1.6, el });
+    while (this.hurtMarks.length > 4) this.hurtMarks.shift().el.remove();
+    this.updateHurtMarks(0);
+  }
+
+  updateHurtMarks(dt) {
+    let l = 0, r = 0, b = 0;
+    this.hurtMarks = this.hurtMarks.filter((mk) => {
+      mk.t -= dt;
+      if (mk.t <= 0 || this.dead) { mk.el.remove(); return false; }
+      const rel = Math.atan2(-(mk.x - this.pos.x), -(mk.z - this.pos.z)) - this.yaw;
+      const a = Math.min(1, mk.t / 0.6);
+      mk.el.style.transform = `rotate(${-rel}rad)`;
+      mk.el.style.opacity = a;
+      const sn = Math.sin(rel), cs = Math.cos(rel);
+      if (sn > 0.3) l = Math.max(l, a);       // shooter is to your left
+      if (sn < -0.3) r = Math.max(r, a);      // to your right
+      if (cs < -0.3) b = Math.max(b, a);      // behind you
+      return true;
+    });
+    const h = this.hud;
+    h.edgeL.style.opacity = l; h.edgeR.style.opacity = r; h.edgeB.style.opacity = b;
   }
 
   nameOf(id) {
@@ -499,7 +524,7 @@ export class Game {
         pr.vel.y -= pr.grav * sdt;
         pr.mesh.position.addScaledVector(pr.vel, sdt);
         const p = pr.mesh.position;
-        if (W.pointBlocked(p.x, p.y, p.z) || (p.y < W.WATER_LEVEL && W.inWater(p.x, p.z))) hit = true;
+        if (this.W.pointBlocked(p.x, p.y, p.z) || (p.y < this.W.WATER_LEVEL && this.W.inWater(p.x, p.z))) hit = true;
         else {
           for (const r of this.remotes.values()) {
             if (!r.alive || r.info.id === pr.owner) continue;
@@ -605,6 +630,7 @@ export class Game {
     this.updateCamera(dt);
     this.updateZoneVisual();
     this.ctx.env.update(dt, this.camera.position, this.time);
+    this.updateHurtMarks(dt);
     this.updateHud(dt);
     this.touch?.update();
   }
@@ -617,7 +643,7 @@ export class Game {
     let analog = 1;
     const t = this.touch;
     if (t && t.axis.mag > 0.12) { fwd = -t.axis.y; str = t.axis.x; analog = Math.min(1, t.axis.mag * 1.15); }
-    const water = W.inWater(this.pos.x, this.pos.z);
+    const water = this.W.inWater(this.pos.x, this.pos.z);
     this.inWater = water;
     this.sprinting = (!!(k.ShiftLeft || k.ShiftRight) || !!t?.sprint) && fwd > 0 && !this.me.using && !this.aiming;
     let speed = PLAYER.baseSpeed * b.speed;
@@ -637,8 +663,8 @@ export class Game {
     if ((k.Space) && this.onGround && !this.paused) { this.vy = water ? PLAYER.jumpVel * 0.7 : PLAYER.jumpVel; this.onGround = false; }
     this.vy -= PLAYER.gravity * dt;
     this.pos.y += this.vy * dt;
-    W.resolveCollision(this.pos, PLAYER.radius * this.scale * 0.8);
-    const g = W.groundY(this.pos.x, this.pos.z);
+    this.W.resolveCollision(this.pos, PLAYER.radius * this.scale * 0.8);
+    const g = this.W.groundY(this.pos.x, this.pos.z);
     if (this.pos.y <= g) { this.pos.y = g; this.vy = 0; this.onGround = true; }
     else if (this.onGround && this.vy <= 0 && this.pos.y - g < 0.6) { this.pos.y = g; this.vy = 0; } // walk down slopes
     else this.onGround = false;
@@ -713,7 +739,7 @@ export class Game {
       if (r) {
         const back = 3.6, upY = 1.9;
         const tx = r.x + Math.sin(r.yaw) * back, tz = r.z + Math.cos(r.yaw) * back;
-        const ty = Math.max(W.groundY(tx, tz) + 1, r.y + upY);
+        const ty = Math.max(this.W.groundY(tx, tz) + 1, r.y + upY);
         cam.position.lerp(new THREE.Vector3(tx, ty, tz), Math.min(1, dt * 6));
         cam.lookAt(r.x, r.y + 1.2, r.z);
       }
@@ -809,7 +835,7 @@ export class Game {
       h.zone.textContent = txt + (outside && !this.dead ? '  ⚠️ YOU ARE IN THE STORM' : '');
       h.zone.classList.toggle('warn', outside && !this.dead);
     }
-    h.poi.textContent = `📍 ${W.poiNameAt(this.pos.x, this.pos.z)}`;
+    h.poi.textContent = `📍 ${this.W.poiNameAt(this.pos.x, this.pos.z)}`;
     // prompts
     let prompt = '';
     if (!this.dead) {
@@ -862,7 +888,7 @@ export class Game {
   }
 
   drawMinimap() {
-    const g = this.mm, S = 200, VIEW = 140;
+    const g = this.mm, S = 200, VIEW = 110;
     const img = this.ctx.minimapImg, IS = img.width;
     const cx = this.dead && this.spectate ? this.remotes.get(this.spectate)?.x ?? this.pos.x : this.pos.x;
     const cz = this.dead && this.spectate ? this.remotes.get(this.spectate)?.z ?? this.pos.z : this.pos.z;
@@ -871,7 +897,8 @@ export class Game {
     g.clearRect(0, 0, S, S);
     g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.clip();
     g.fillStyle = '#6a5acd'; g.fillRect(0, 0, S, S);
-    const sx = ((cx - VIEW / 2 + 200) / 400) * IS, sz = ((cz - VIEW / 2 + 200) / 400) * IS, sw = (VIEW / 400) * IS;
+    const H = this.W.MAP_HALF, SZ = H * 2;
+    const sx = ((cx - VIEW / 2 + H) / SZ) * IS, sz = ((cz - VIEW / 2 + H) / SZ) * IS, sw = (VIEW / SZ) * IS;
     g.drawImage(img, sx, sz, sw, sw, 0, 0, S, S);
     if (this.zone) this.drawZone(g, toPx, S / VIEW);
     // self arrow
@@ -907,11 +934,12 @@ export class Game {
   drawBigMap() {
     const c = this.hud.bigmap.querySelector('canvas');
     const g = c.getContext('2d'), S = c.width;
-    const toPx = (x, z) => [((x + 200) / 400) * S, ((z + 200) / 400) * S];
+    const H = this.W.MAP_HALF, SZ = H * 2;
+    const toPx = (x, z) => [((x + H) / SZ) * S, ((z + H) / SZ) * S];
     g.drawImage(this.ctx.minimapImg, 0, 0, S, S);
-    if (this.zone) this.drawZone(g, toPx, S / 400);
+    if (this.zone) this.drawZone(g, toPx, S / SZ);
     g.font = 'bold 13px system-ui'; g.textAlign = 'center';
-    for (const p of W.POIS) {
+    for (const p of this.W.POIS) {
       const [x, y] = toPx(p.x, p.z);
       g.lineWidth = 4; g.strokeStyle = '#1b1530'; g.strokeText(p.name, x, y);
       g.fillStyle = '#fff'; g.fillText(p.name, x, y);
@@ -922,6 +950,9 @@ export class Game {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    for (const mk of this.hurtMarks) mk.el.remove();
+    this.hurtMarks = [];
+    for (const e of [this.hud.edgeL, this.hud.edgeR, this.hud.edgeB]) e.style.opacity = 0;
     cancelAnimationFrame(this.raf);
     document.removeEventListener('keydown', this.handlers.keydown);
     document.removeEventListener('keyup', this.handlers.keyup);

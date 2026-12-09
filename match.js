@@ -1,8 +1,8 @@
 import {
   BREEDS, BREED_IDS, WEAPONS, WEAPON_IDS, ITEMS, TREAT_IDS, PLAYER, MAX_PLAYERS,
-  ZONE_START_RADIUS, ZONE_PHASES, BOT_NAMES, BOT_DIFFICULTY,
+  zonePlan, BOT_NAMES, BOT_DIFFICULTY,
 } from './config.js';
-import * as W from './world.js';
+import { getWorld, mulberry32, MAPS, MAP_IDS, WATER_LEVEL } from './world.js';
 import { q } from './db.js';
 import { botUpdate, initBot, recordPositions } from './bot.js';
 
@@ -12,7 +12,10 @@ const r2 = (n) => Math.round(n * 100) / 100;
 const fin = (n) => typeof n === 'number' && Number.isFinite(n);
 
 export class Match {
-  constructor({ humans, difficulty, onEnd }) {
+  constructor({ humans, difficulty, map, onEnd }) {
+    this.mapId = Object.hasOwn(MAPS, map) ? map : MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)];
+    this.W = getWorld(this.mapId);
+    this.zonePlan = zonePlan(this.W.MAP_HALF);
     this.onEnd = onEnd;
     this.difficulty = BOT_DIFFICULTY[difficulty] ? difficulty : 'normal';
     this.diff = BOT_DIFFICULTY[this.difficulty];
@@ -24,7 +27,7 @@ export class Match {
     this.ended = false;
     this.order = []; // eliminated ids, first out first
     this.lootAdds = []; this.lootDels = [];
-    this.rnd = W.mulberry32((Math.random() * 2 ** 31) | 0);
+    this.rnd = mulberry32((Math.random() * 2 ** 31) | 0);
 
     const spawns = this.pickSpawns(MAX_PLAYERS);
     let id = 1;
@@ -35,7 +38,8 @@ export class Match {
       this.addPlayer(id++, `${names.pop()} 🤖`, breed, true, null, spawns.pop());
     }
     this.spawnLoot();
-    this.zone = { cx: 0, cz: 0, r: ZONE_START_RADIUS, fcx: 0, fcz: 0, fr: ZONE_START_RADIUS, tcx: 0, tcz: 0, tr: ZONE_START_RADIUS, phase: -1, stage: 'wait', t0: GRACE, dps: 0.5 };
+    const R0 = this.zonePlan.start;
+    this.zone = { cx: 0, cz: 0, r: R0, fcx: 0, fcz: 0, fr: R0, tcx: 0, tcz: 0, tr: R0, phase: -1, stage: 'wait', t0: GRACE, dps: 0.5 };
     this.nextZonePhase();
   }
 
@@ -43,7 +47,7 @@ export class Match {
     const b = BREEDS[breed] || BREEDS.tabby;
     const p = {
       id, name, breed, isBot, client, userId: client?.user.id ?? null,
-      x: spawn[0], y: W.groundY(spawn[0], spawn[1]), z: spawn[1], yaw: this.rnd() * Math.PI * 2, pitch: 0,
+      x: spawn[0], y: this.W.groundY(spawn[0], spawn[1]), z: spawn[1], yaw: this.rnd() * Math.PI * 2, pitch: 0,
       hp: b.hp, maxHp: b.hp, alive: true, connected: !!client,
       slots: [{ type: 'pistol', tank: WEAPONS.pistol.tank }, null], slot: 0,
       reserve: PLAYER.startReserve, maxReserve: Math.round(PLAYER.maxReserve * b.reserveMul),
@@ -60,10 +64,11 @@ export class Match {
   pickSpawns(n) {
     const out = [];
     for (let tries = 0; out.length < n && tries < 5000; tries++) {
-      const x = (this.rnd() * 2 - 1) * 160, z = (this.rnd() * 2 - 1) * 160;
-      if (W.waterDistAt(x, z) < 3) continue;
-      if (W.obstaclesNear(x, z, 2).some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 1.5)) continue;
-      const minD = tries < 3000 ? 55 : 25;
+      const H = this.W.PLAY_HALF - 8;
+      const x = (this.rnd() * 2 - 1) * H, z = (this.rnd() * 2 - 1) * H;
+      if (this.W.waterDistAt(x, z) < 3) continue;
+      if (this.W.obstaclesNear(x, z, 2).some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 1.5)) continue;
+      const minD = tries < 3000 ? 38 : 18;
       if (out.some(([a, b]) => Math.hypot(a - x, b - z) < minD)) continue;
       out.push([x, z]);
     }
@@ -83,7 +88,7 @@ export class Match {
   }
 
   makeLoot(x, z, spec) {
-    const l = { id: this.nextLootId++, x: r2(x), z: r2(z), y: r2(W.groundY(x, z)), ...spec };
+    const l = { id: this.nextLootId++, x: r2(x), z: r2(z), y: r2(this.W.groundY(x, z)), ...spec };
     if (l.kind === 'weapon' && l.tank == null) l.tank = WEAPONS[l.type].tank;
     if (l.type === 'bottle' && l.water == null) l.water = ITEMS.bottle.water;
     this.loot.set(l.id, l);
@@ -91,8 +96,8 @@ export class Match {
   }
 
   spawnLoot() {
-    const okSpot = (x, z) => W.waterDistAt(x, z) > 1 && !W.obstaclesNear(x, z, 1).some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 0.6);
-    for (const p of W.POIS) {
+    const okSpot = (x, z) => this.W.waterDistAt(x, z) > 1 && !this.W.obstaclesNear(x, z, 1).some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 0.6);
+    for (const p of this.W.POIS) {
       const n = 7 + Math.floor(this.rnd() * 5);
       for (let i = 0; i < n; i++) {
         const a = this.rnd() * Math.PI * 2, d = this.rnd() * p.r;
@@ -101,14 +106,14 @@ export class Match {
       }
     }
     // Sheds always contain something good.
-    for (const s of W.SHEDS) this.makeLoot(s.x, s.z, { kind: 'weapon', type: this.rnd() < 0.5 ? 'rifle' : this.rnd() < 0.6 ? 'shotgun' : 'sniper' });
-    for (let i = 0; i < 110; i++) {
-      const x = (this.rnd() * 2 - 1) * 180, z = (this.rnd() * 2 - 1) * 180;
+    for (const s of this.W.SHEDS) this.makeLoot(s.x, s.z, { kind: 'weapon', type: this.rnd() < 0.5 ? 'rifle' : this.rnd() < 0.6 ? 'shotgun' : 'sniper' });
+    for (let i = 0; i < 60; i++) {
+      const x = (this.rnd() * 2 - 1) * (this.W.PLAY_HALF - 4), z = (this.rnd() * 2 - 1) * (this.W.PLAY_HALF - 4);
       if (okSpot(x, z)) this.makeLoot(x, z, this.randomLootType());
     }
     // Bottles near rivers.
-    for (let i = 0; i < W.RIVER_POINTS.length; i += 4) {
-      const [rx, rz] = W.RIVER_POINTS[i];
+    for (let i = 0; i < this.W.RIVER_POINTS.length; i += 4) {
+      const [rx, rz] = this.W.RIVER_POINTS[i];
       const x = rx + (this.rnd() - 0.5) * 20, z = rz + (this.rnd() - 0.5) * 20;
       if (okSpot(x, z)) this.makeLoot(x, z, { kind: 'item', type: 'bottle' });
     }
@@ -120,7 +125,7 @@ export class Match {
     for (const p of this.players.values()) {
       if (!p.client) continue;
       p.client.send({
-        t: 'init', you: p.id, players, difficulty: this.difficulty,
+        t: 'init', you: p.id, players, difficulty: this.difficulty, map: this.mapId,
         loot: [...this.loot.values()], grace: GRACE,
         spawn: [p.x, p.y, p.z, p.yaw],
       });
@@ -206,8 +211,8 @@ export class Match {
     }
     p.moveBudget = Math.max(0, p.moveBudget - Math.hypot(dx, dz));
     const pos = { x: p.x + dx, y, z: p.z + dz };
-    W.resolveCollision(pos, PLAYER.radius * BREEDS[p.breed].scale * 0.8);
-    const g = W.groundY(pos.x, pos.z);
+    this.W.resolveCollision(pos, PLAYER.radius * BREEDS[p.breed].scale * 0.8);
+    const g = this.W.groundY(pos.x, pos.z);
     if (pos.y < g - 0.25) { pos.y = g; }
     if (pos.y > g + 6) { pos.y = g + 6; corrected = true; }
     if (Math.abs(pos.x - x) > 0.6 || Math.abs(pos.z - z) > 0.6) corrected = true;
@@ -256,7 +261,7 @@ export class Match {
     if (!p.alive || !w || p.reloading) return;
     const def = WEAPONS[w.type];
     if (w.tank >= def.tank) return;
-    const river = W.inWater(p.x, p.z);
+    const river = this.W.inWater(p.x, p.z);
     if (!river && p.reserve < def.cost) { this.send(p, { t: 'toast', msg: 'No water! Find a river or water bottle 💧' }); return; }
     p.using = null;
     const time = def.reload * BREEDS[p.breed].reloadMul * (river ? 0.6 : 1);
@@ -269,7 +274,7 @@ export class Match {
     p.reloading = null; p.dirty = true;
     if (!w) return;
     const def = WEAPONS[w.type];
-    if (W.inWater(p.x, p.z)) { w.tank = def.tank; return; }
+    if (this.W.inWater(p.x, p.z)) { w.tank = def.tank; return; }
     const need = def.tank - w.tank;
     const shots = Math.min(need, Math.floor(p.reserve / def.cost));
     w.tank += shots;
@@ -403,13 +408,13 @@ export class Match {
   nextZonePhase() {
     const z = this.zone;
     z.phase++;
-    const ph = ZONE_PHASES[z.phase];
+    const ph = this.zonePlan.phases[z.phase];
     if (!ph) { z.stage = 'final'; return; }
     z.fcx = z.cx; z.fcz = z.cz; z.fr = z.r;
     const maxOff = Math.max(0, z.r - ph.r) * 0.85;
     const a = this.rnd() * Math.PI * 2, d = this.rnd() * maxOff;
     let tcx = z.cx + Math.cos(a) * d, tcz = z.cz + Math.sin(a) * d;
-    const lim = 150 - ph.r * 0.5;
+    const lim = this.W.MAP_HALF * 0.72 - ph.r * 0.5;
     tcx = Math.max(-lim, Math.min(lim, tcx)); tcz = Math.max(-lim, Math.min(lim, tcz));
     z.tcx = tcx; z.tcz = tcz; z.tr = ph.r;
     z.stage = 'wait'; z.t0 = Math.max(this.time, GRACE);
@@ -419,7 +424,7 @@ export class Match {
   updateZone() {
     const z = this.zone;
     if (z.stage === 'final') return;
-    const ph = ZONE_PHASES[z.phase];
+    const ph = this.zonePlan.phases[z.phase];
     const el = this.time - z.t0;
     if (z.stage === 'wait') {
       if (el >= z.wait) { z.stage = 'shrink'; z.t0 = this.time; z.dps = ph.dps; }
@@ -464,7 +469,7 @@ export class Match {
           break;
         }
         if (hit) break;
-        if (W.pointBlocked(pr.x, pr.y, pr.z) || (pr.y < W.WATER_LEVEL && W.inWater(pr.x, pr.z))) {
+        if (this.W.pointBlocked(pr.x, pr.y, pr.z) || (pr.y < WATER_LEVEL && this.W.inWater(pr.x, pr.z))) {
           hit = true;
           if (def.splash) this.splash(pr);
         }
@@ -501,7 +506,7 @@ export class Match {
       if (p.isBot && !this.ended) botUpdate(p, this, dt);
       if (p.reloading) { p.reloading.t += dt; if (p.reloading.t >= p.reloading.total) this.finishReload(p); }
       if (p.using) { p.using.t += dt; if (p.using.t >= p.using.total) this.finishUse(p); }
-      if (W.inWater(p.x, p.z) && p.reserve < p.maxReserve) {
+      if (this.W.inWater(p.x, p.z) && p.reserve < p.maxReserve) {
         p.reserve = Math.min(p.maxReserve, p.reserve + 30 * dt);
         if (this.tickN % 6 === 0) p.dirty = true;
       }
@@ -531,7 +536,7 @@ export class Match {
     const pl = [];
     for (const p of this.players.values()) {
       const w = p.slots[p.slot];
-      const flags = (p.alive ? 1 : 0) | (p.moving ? 2 : 0) | (p.using ? 4 : 0) | (W.inWater(p.x, p.z) ? 8 : 0) | (p.reloading ? 16 : 0);
+      const flags = (p.alive ? 1 : 0) | (p.moving ? 2 : 0) | (p.using ? 4 : 0) | (this.W.inWater(p.x, p.z) ? 8 : 0) | (p.reloading ? 16 : 0);
       pl.push([p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), Math.ceil(p.hp), p.maxHp, flags, w ? WEAPON_IDS.indexOf(w.type) : -1]);
     }
     this.broadcast({

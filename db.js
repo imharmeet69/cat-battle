@@ -59,6 +59,8 @@ export const q = {
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
   deleteOtherSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?'),
   purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
+  // Accounts that never finished a match are removed after a week.
+  purgeUnverified: db.prepare('DELETE FROM users WHERE matches = 0 AND created_at < ?'),
 
   friends: db.prepare(`SELECT u.id, u.username, u.player_tag, u.breed, u.wins FROM friendships f
                        JOIN users u ON u.id = f.friend_id WHERE f.user_id = ? ORDER BY u.username`),
